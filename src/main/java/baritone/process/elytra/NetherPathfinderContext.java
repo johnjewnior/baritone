@@ -63,6 +63,7 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
     public final ReentrantReadWriteLock.ReadLock readLock = rwl.readLock();
     public final ReentrantReadWriteLock.WriteLock writeLock = rwl.writeLock();
     private final int maxHeight;
+    private volatile boolean closed;
 
     // Visible for access in BlockStateOctreeInterface
     final NetherPathfinder context;
@@ -190,7 +191,15 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
      */
     public boolean raytrace(final double startX, final double startY, final double startZ,
                             final double endX, final double endY, final double endZ) {
-        return Raytracer.raytrace(this.context, startX, startY - this.minY, startZ, endX, endY - this.minY, endZ, NetherPathfinder.CacheMiss.SOLID) == null;
+        readLock.lock();
+        try {
+            if (this.closed) {
+                return false;
+            }
+            return Raytracer.raytrace(this.context, startX, startY - this.minY, startZ, endX, endY - this.minY, endZ, NetherPathfinder.CacheMiss.SOLID) == null;
+        } finally {
+            readLock.unlock();
+        }
     }
 
     /**
@@ -215,30 +224,38 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
             dst[i] -= this.minY;
         }
 
-        switch (visibility) {
-            case Visibility.ALL:
-                for (int i = 0; i < count; i++) {
-                    if (!clear(src, dst, i)) {
-                        return false;
-                    }
-                }
-                return true;
-            case Visibility.NONE:
-                for (int i = 0; i < count; i++) {
-                    if (clear(src, dst, i)) {
-                        return false;
-                    }
-                }
-                return true;
-            case Visibility.ANY:
-                for (int i = 0; i < count; i++) {
-                    if (clear(src, dst, i)) {
-                        return true;
-                    }
-                }
+        readLock.lock();
+        try {
+            if (this.closed) {
                 return false;
-            default:
-                throw new IllegalArgumentException("lol");
+            }
+            switch (visibility) {
+                case Visibility.ALL:
+                    for (int i = 0; i < count; i++) {
+                        if (!clear(src, dst, i)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                case Visibility.NONE:
+                    for (int i = 0; i < count; i++) {
+                        if (clear(src, dst, i)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                case Visibility.ANY:
+                    for (int i = 0; i < count; i++) {
+                        if (clear(src, dst, i)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                default:
+                    throw new IllegalArgumentException("lol");
+            }
+        } finally {
+            readLock.unlock();
         }
     }
 
@@ -258,15 +275,23 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
             dst[i] -= this.minY;
         }
 
-        for (int i = 0; i < count; i++) {
-            final int o = i * 3;
-            final Vec3 hit = Raytracer.raytrace(this.context, src[o], src[o + 1], src[o + 2], dst[o], dst[o + 1], dst[o + 2], NetherPathfinder.CacheMiss.SOLID);
-            hitsOut[i] = hit != null;
-            if (hit != null && hitPosOut != null) {
-                hitPosOut[o] = hit.x;
-                hitPosOut[o + 1] = hit.y;
-                hitPosOut[o + 2] = hit.z;
+        readLock.lock();
+        try {
+            if (this.closed) {
+                return;
             }
+            for (int i = 0; i < count; i++) {
+                final int o = i * 3;
+                final Vec3 hit = Raytracer.raytrace(this.context, src[o], src[o + 1], src[o + 2], dst[o], dst[o + 1], dst[o + 2], NetherPathfinder.CacheMiss.SOLID);
+                hitsOut[i] = hit != null;
+                if (hit != null && hitPosOut != null) {
+                    hitPosOut[o] = hit.x;
+                    hitPosOut[o + 1] = hit.y;
+                    hitPosOut[o + 2] = hit.z;
+                }
+            }
+        } finally {
+            readLock.unlock();
         }
     }
 
@@ -291,7 +316,15 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
             e.printStackTrace();
         }
 
-        this.context.close();
+        writeLock.lock();
+        try {
+            if (!this.closed) {
+                this.closed = true;
+                this.context.close();
+            }
+        } finally {
+            writeLock.unlock();
+        }
     }
 
     public long getSeed() {
